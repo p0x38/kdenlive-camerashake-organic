@@ -10,7 +10,7 @@
 // Range: -100 (only slowdown) to +100 (only speedup)
 // Default: 0 (perfectly symmetrical)
 // =============================================
-#define SPEED_BIAS_PERCENT -99.0
+#define SPEED_BIAS_PERCENT -50
 
 // Performance safeguard: maximum blur radius (pixels)
 // At 1080p with radius=42, the blur loop reads ~84 samples/pixel,
@@ -54,7 +54,7 @@ extern "C" {
     void f0r_deinit(void) {}
 
     void f0r_get_plugin_info(f0r_plugin_info_t* info) {
-        info->name = "Camera Shake Organic (Optimized)";
+        info->name = "Camera Shake Organic";
         info->author = "Modified by acc4commissions";
         info->plugin_type = F0R_PLUGIN_TYPE_FILTER;
         info->color_model = F0R_COLOR_MODEL_RGBA8888;
@@ -392,10 +392,10 @@ extern "C" {
         double bias_percent = std::max(-100.0, std::min(100.0, (double)SPEED_BIAS_PERCENT));
         double half_range = (speed_noise_percent / 100.0) * 0.5;
         double shift = half_range * (bias_percent / 100.0);
-        double phase_t = time * speed_factor * 0.49 + inst->params[9] * 0.1; // the fluctuation tempo = 0.nn of the main speed.
+        double phase_t = time * speed_factor * 0.50 + inst->params[9] * 0.1; // the fluctuation tempo = 0.nn of the main speed.
         const double NOISE_PEAK = 1.28;
         double base_t = time * speed_factor * (1.0 + shift) + inst->params[9];
-        double integral_term = (half_range / (NOISE_PEAK * 0.49)) * integral_organic_noise(phase_t); // the fluctuation tempo = 0.nn of the main speed.
+        double integral_term = (half_range / (NOISE_PEAK * 0.50)) * integral_organic_noise(phase_t); // the fluctuation tempo = 0.nn of the main speed.
         double final_t = base_t + integral_term;
 
         // ---- Shake & rotation ----
