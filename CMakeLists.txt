@@ -33,33 +33,3 @@ if(WIN32)
 elseif(UNIX)
     set_target_properties(camerashakeorganic PROPERTIES SUFFIX ".so")
 endif()
-
-#===
-add_library(frameratelimiter MODULE
-    frameratelimiter.cpp
-)
-
-target_compile_features(frameratelimiter PRIVATE cxx_std_17)
-
-target_include_directories(frameratelimiter PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/frei0r/include"
-)
-
-if(MSVC)
-    target_compile_options(frameratelimiter PRIVATE /utf-8)
-endif()
-
-if(WIN32)
-    target_compile_definitions(frameratelimiter PRIVATE FREI0R_PLUGIN)
-endif()
-
-set_target_properties(frameratelimiter PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME "frameratelimiter"
-)
-
-if(WIN32)
-    set_target_properties(frameratelimiter PROPERTIES SUFFIX ".dll")
-elseif(UNIX)
-    set_target_properties(frameratelimiter PROPERTIES SUFFIX ".so")
-endif()

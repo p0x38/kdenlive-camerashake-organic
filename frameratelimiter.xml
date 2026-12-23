@@ -1,35 +1,31 @@
+<?xml version="1.0"?>
 <!DOCTYPE kpartgui>
-<effect tag="frei0r.frameratelimiter"
-        id="frei0r.frameratelimiter"
+<effect xmlns="https://www.kdenlive.org"
+        tag="choppy"
+        id="frameratelimiter"
         type="video">
 
     <name>Frame Rate Limiter</name>
 
     <description>
-        Reduces the effective frame rate by holding sampled frames.
-        Original clip duration and audio timing remain unchanged.
+        Holds sampled frames to create lower effective motion frame rates
+        without changing the clip duration.
     </description>
 
     <author>p0x38</author>
 
     <parameter type="constant"
-               name="target_fps"
-               min="1"
-               max="60"
-               default="0.2"
-               factor="60"
-               decimals="3">
-        <name>Target FPS</name>
-    </parameter>
-
-    <parameter type="constant"
-               name="phase"
+               name="amount"
                min="0"
-               max="100"
-               default="0"
-               factor="100"
-               decimals="1">
-        <name>Phase (%)</name>
+               max="239"
+               default="1"
+               decimals="0"
+               suffix="frames">
+        <name>Additional frames to hold</name>
+        <comment>
+            The sampling interval is this value plus one.
+            0 means normal playback.
+        </comment>
     </parameter>
 
 </effect>
