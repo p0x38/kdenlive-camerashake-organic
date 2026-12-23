@@ -81,16 +81,18 @@ extern "C" {
     f0r_instance_t f0r_construct(unsigned int width, unsigned int height) {
         CameraShakeInstance* inst = new CameraShakeInstance();
 
-        inst->params[0] = 8.0;
-        inst->params[1] = 8.0;
-        inst->params[2] = 2.0;
+        // Frei0r numeric parameters are normalized to [0, 1]. Keep the
+        // defaults in that representation; convert to UI units when rendering.
+        inst->params[0] = 8.0 / 1000.0;
+        inst->params[1] = 8.0 / 1000.0;
+        inst->params[2] = 2.0 / 3600.0;
         inst->params[3] = 0.0;
-        inst->params[4] = 55.0;
+        inst->params[4] = 55.0 / 1000.0;
         inst->params[5] = 0.0;
-        inst->params[6] = 100.0;
+        inst->params[6] = (100.0 - 50.0) / (400.0 - 50.0);
         inst->params[7] = 0.0;
         inst->params[8] = 0.0;
-        inst->params[9] = 0.0;
+        inst->params[9] = 0.5;
 
         inst->width = width;
         inst->height = height;
@@ -120,11 +122,34 @@ extern "C" {
         delete inst;
     }
 
-    void f0r_set_param_value(f0r_instance_t instance, f0r_param_t param, int param_index) {
-        CameraShakeInstance* inst = (CameraShakeInstance*)instance;
-        inst->params[param_index] = *((double*)param);
+    static inline double normalized_parameter(const CameraShakeInstance* inst, int index) {
+        return std::max(0.0, std::min(1.0, inst->params[index]));
+    }
 
-        // FIX: manual zoom (param 6) must also invalidate the zoom cache
+    static inline double parameter_value(const CameraShakeInstance* inst, int index) {
+        const double value = normalized_parameter(inst, index);
+        switch (index) {
+        case 0: case 1: return value * 1000.0;          // amplitude, px
+        case 2:         return value * 3600.0;          // rotation, 0.1 degrees
+        case 3:         return value * 100.0;            // blur
+        case 4:         return value * 1000.0;           // speed
+        case 5:         return value * 100.0;            // speed variation, percent
+        case 6:         return 50.0 + value * 350.0;     // zoom, percent
+        case 9:         return value * 2000.0 - 1000.0;  // seed / phase
+        default:        return value;
+        }
+    }
+
+    void f0r_set_param_value(f0r_instance_t instance, f0r_param_t param, int param_index) {
+        if (instance == nullptr || param == nullptr || param_index < 0 || param_index >= 10)
+            return;
+
+        CameraShakeInstance* inst = (CameraShakeInstance*)instance;
+        const double value = *((const double*)param);
+        if (!std::isfinite(value))
+            return;
+        inst->params[param_index] = std::max(0.0, std::min(1.0, value));
+
         if (param_index == 0 || param_index == 1 || param_index == 2 ||
             param_index == 6 || param_index == 7) {
             inst->zoom_dirty = true;
@@ -135,6 +160,8 @@ extern "C" {
     }
 
     void f0r_get_param_value(f0r_instance_t instance, f0r_param_t param, int param_index) {
+        if (instance == nullptr || param == nullptr || param_index < 0 || param_index >= 10)
+            return;
         *((double*)param) = ((CameraShakeInstance*)instance)->params[param_index];
     }
 
@@ -288,7 +315,7 @@ extern "C" {
         if (blur_factor > threshold)
             blur_factor = threshold + (blur_factor - threshold) * compression;
         double adjusted = fmax(blur_factor - 0.2, 0.0);
-        int radius = (int)(inst->params[3] * adjusted * inst->scale_factor * 4);
+        int radius = (int)(parameter_value(inst, 3) * adjusted * inst->scale_factor * 4);
         // Clamp to performance safeguard
         if (radius > MAX_BLUR_RADIUS) radius = MAX_BLUR_RADIUS;
         if (radius < 0) radius = 0;
@@ -307,9 +334,9 @@ extern "C" {
         // ---- Update cached auto‑zoom ----
         if (inst->zoom_dirty) {
             if (inst->params[7] > 0.5) {
-                const double amp_x = inst->params[0];
-                const double amp_y = inst->params[1];
-                const double rot_slider = inst->params[2];
+                const double amp_x = parameter_value(inst, 0);
+                const double amp_y = parameter_value(inst, 1);
+                const double rot_slider = parameter_value(inst, 2);
 
                 const double dx_max = 1.28 * amp_x * scale;
                 const double dy_max = 1.28 * amp_y * scale;
@@ -347,7 +374,7 @@ extern "C" {
                 if (S < 1.0) S = 1.0;
                 inst->cached_zoom = S;
             } else {
-                inst->cached_zoom = inst->params[6] / 100.0;
+                inst->cached_zoom = parameter_value(inst, 6) / 100.0;
             }
             inst->zoom_dirty = false;
         }
@@ -387,21 +414,22 @@ extern "C" {
         calculate_content_bounds(inst, source_buf, source_w, source_h);
 
         // ---- Speed modulation ----
-        const double speed_factor = inst->params[4] / 25.0;
-        double speed_noise_percent = std::max(0.0, std::min(100.0, inst->params[5]));
+        const double speed_factor = parameter_value(inst, 4) / 25.0;
+        double speed_noise_percent = parameter_value(inst, 5);
         double bias_percent = std::max(-100.0, std::min(100.0, (double)SPEED_BIAS_PERCENT));
         double half_range = (speed_noise_percent / 100.0) * 0.5;
         double shift = half_range * (bias_percent / 100.0);
-        double phase_t = time * speed_factor * 0.50 + inst->params[9] * 0.1; // the fluctuation tempo = 0.nn of the main speed.
+        const double seed = parameter_value(inst, 9);
+        double phase_t = time * speed_factor * 0.50 + seed * 0.1; // the fluctuation tempo = 0.nn of the main speed.
         const double NOISE_PEAK = 1.28;
-        double base_t = time * speed_factor * (1.0 + shift) + inst->params[9];
+        double base_t = time * speed_factor * (1.0 + shift) + seed;
         double integral_term = (half_range / (NOISE_PEAK * 0.50)) * integral_organic_noise(phase_t); // the fluctuation tempo = 0.nn of the main speed.
         double final_t = base_t + integral_term;
 
         // ---- Shake & rotation ----
-        const double shake_x = organic_noise(final_t) * inst->params[0] * scale;
-        const double shake_y = organic_noise(final_t * 1.13) * inst->params[1] * scale;
-        const double max_angle = inst->params[2] * (M_PI / 1800.0);
+        const double shake_x = organic_noise(final_t) * parameter_value(inst, 0) * scale;
+        const double shake_y = organic_noise(final_t * 1.13) * parameter_value(inst, 1) * scale;
+        const double max_angle = parameter_value(inst, 2) * (M_PI / 1800.0);
         const double theta = organic_noise(final_t * 0.72) * max_angle;
         const double cos_t = cos(-theta);
         const double sin_t = sin(-theta);
