@@ -4,17 +4,18 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>   // for std::copy, std::fill
+#include <cstddef>
+#include <new>
 
 // =============================================
 // HARDCODED SPEED BIAS SETTING
 // Range: -100 (only slowdown) to +100 (only speedup)
-// Default: 0 (perfectly symmetrical)
+// Current setting: -50 (favors slowdowns)
 // =============================================
 #define SPEED_BIAS_PERCENT -50
 
 // Performance safeguard: maximum blur radius (pixels)
-// At 1080p with radius=42, the blur loop reads ~84 samples/pixel,
-// which is fast enough for real‑time on a modern CPU.
+// At radius=42 with step=2, the four passes use up to 169 samples/pixel.
 #define MAX_BLUR_RADIUS 42
 
 #ifndef M_PI
@@ -36,7 +37,6 @@ extern "C" {
         // Content bounds (for edge clamping)
         int content_min_x, content_min_y;
         int content_max_x, content_max_y;
-        bool bounds_calculated;
 
         // Cached auto‑zoom value & dirty flag
         double cached_zoom;
@@ -79,7 +79,10 @@ extern "C" {
     }
 
     f0r_instance_t f0r_construct(unsigned int width, unsigned int height) {
-        CameraShakeInstance* inst = new CameraShakeInstance();
+        CameraShakeInstance* inst =
+            new (std::nothrow) CameraShakeInstance{};
+        if (inst == nullptr)
+            return nullptr;
 
         // Frei0r numeric parameters are normalized to [0, 1]. Keep the
         // defaults in that representation; convert to UI units when rendering.
@@ -89,16 +92,18 @@ extern "C" {
         inst->params[3] = 0.0;
         inst->params[4] = 55.0 / 1000.0;
         inst->params[5] = 0.0;
-        inst->params[6] = (100.0 - 50.0) / (400.0 - 50.0);
+        inst->params[6] = 100.0 / 400.0;
         inst->params[7] = 0.0;
         inst->params[8] = 0.0;
         inst->params[9] = 0.5;
 
         inst->width = width;
         inst->height = height;
-        inst->scale_factor = width / 1920.0;
+        
+        const double scale_x = static_cast<double>(width) / 1920.0;
+        const double scale_y = static_cast<double>(height) / 1080.0;
+        inst->scale_factor = std::sqrt(scale_x * scale_y);
 
-        inst->bounds_calculated = false;
         inst->content_min_x = 0;
         inst->content_max_x = (int)width - 1;
         inst->content_min_y = 0;
@@ -117,6 +122,9 @@ extern "C" {
     }
 
     void f0r_destruct(f0r_instance_t instance) {
+        if (instance == nullptr)
+            return;
+        
         CameraShakeInstance* inst = (CameraShakeInstance*)instance;
         delete[] inst->scratch_buffer;
         delete inst;
@@ -129,12 +137,12 @@ extern "C" {
     static inline double parameter_value(const CameraShakeInstance* inst, int index) {
         const double value = normalized_parameter(inst, index);
         switch (index) {
-        case 0: case 1: return value * 1000.0;          // amplitude, px
-        case 2:         return value * 3600.0;          // rotation, 0.1 degrees
+        case 0: case 1: return value * 1000.0;           // amplitude, px
+        case 2:         return value * 3600.0;           // rotation, 0.1 degrees
         case 3:         return value * 100.0;            // blur
         case 4:         return value * 1000.0;           // speed
         case 5:         return value * 100.0;            // speed variation, percent
-        case 6:         return 50.0 + value * 350.0;     // zoom, percent
+        case 6:         return value * 400.0;            // zoom, percent
         case 9:         return value * 2000.0 - 1000.0;  // seed / phase
         default:        return value;
         }
@@ -153,9 +161,6 @@ extern "C" {
         if (param_index == 0 || param_index == 1 || param_index == 2 ||
             param_index == 6 || param_index == 7) {
             inst->zoom_dirty = true;
-        }
-        if (param_index == 6 || param_index == 8 || param_index == 9) {
-            inst->bounds_calculated = false;
         }
     }
 
@@ -186,49 +191,35 @@ extern "C" {
         return I;
     }
 
-    static void calculate_content_bounds(CameraShakeInstance* inst, const uint32_t* buf, int bw, int bh) {
-        if (inst->bounds_calculated) return;
-
-        int left = bw, right = -1, top = bh, bottom = -1;
-        for (int x = 0; x < bw; ++x) {
-            const uint8_t* p = (const uint8_t*)&buf[(bh/2) * bw + x];
-            if (p[0] > 0 || p[1] > 0 || p[2] > 0 || p[3] > 0) {
-                left = std::min(left, x);
-                right = std::max(right, x);
-            }
-        }
-        for (int y = 0; y < bh; ++y) {
-            const uint8_t* p = (const uint8_t*)&buf[y * bw + (bw/2)];
-            if (p[0] > 0 || p[1] > 0 || p[2] > 0 || p[3] > 0) {
-                top = std::min(top, y);
-                bottom = std::max(bottom, y);
-            }
-        }
-        if (left > right || top > bottom || left >= bw || right < 0) {
-            left = 0; right = bw - 1; top = 0; bottom = bh - 1;
-        }
-        inst->content_min_x = left;
-        inst->content_max_x = right;
-        inst->content_min_y = top;
-        inst->content_max_y = bottom;
-        inst->bounds_calculated = true;
-    }
-
     static inline void content_clamped_smoothed_sample(const uint32_t* buf, int bw, int bh,
                                                        int min_x, int min_y, int max_x, int max_y,
                                                        double fx, double fy, uint8_t* out) {
-        if (fx < min_x - 1.0 || fx > max_x + 1.0 || fy < min_y - 1.0 || fy > max_y + 1.0) {
+        if (bw <= 0 || bh <= 0 ||
+            min_x < 0 || min_y < 0 ||
+            max_x >= bw || max_y >= bh ||
+            min_x > max_x || min_y > max_y ||
+            !std::isfinite(fx) || !std::isfinite(fy) ||
+            fx < min_x - 1.0 || fx > max_x + 1.0 ||
+            fy < min_y - 1.0 || fy > max_y + 1.0) {
             out[0] = out[1] = out[2] = out[3] = 0;
             return;
         }
-        int x0 = (int)fx;
-        int y0 = (int)fy;
-        double dx = fx - x0;
-        double dy = fy - y0;
-        x0 = std::max(min_x, std::min(x0, max_x - 1));
-        y0 = std::max(min_y, std::min(y0, max_y - 1));
+        
+        // Clamp before calculating interpolation weights. This prevents
+        // negative weights and out-of-range neighbour coordiates.
+        const double clamped_x = std::clamp(
+            fx, static_cast<double>(min_x), static_cast<double>(max_x));
+        const double clamped_y = std::clamp(
+            fx, static_cast<double>(min_y), static_cast<double>(max_y));
+        
+        const int x0 = static_cast<int>(std::floor(clamped_x));
+        const int y0 = static_cast<int>(std::floor(clamped_y));
+        
         int x1 = std::min(x0 + 1, max_x);
         int y1 = std::min(y0 + 1, max_y);
+        const double dx = clamped_x - x0;
+        const double dy = clamped_y - y0;
+        
         const uint8_t* p00 = (const uint8_t*)&buf[y0 * bw + x0];
         const uint8_t* p10 = (const uint8_t*)&buf[y0 * bw + x1];
         const uint8_t* p01 = (const uint8_t*)&buf[y1 * bw + x0];
@@ -326,6 +317,9 @@ extern "C" {
     //  MAIN UPDATE (Optimized)
     // ------------------------------------------------------------
     void f0r_update(f0r_instance_t instance, double time, const uint32_t* inframe, uint32_t* outframe) {
+        if (instance == nullptr || inframe == nullptr || outframe == nullptr)
+            return;
+        
         CameraShakeInstance* inst = (CameraShakeInstance*)instance;
         const int w = inst->width;
         const int h = inst->height;
@@ -338,8 +332,8 @@ extern "C" {
                 const double amp_y = parameter_value(inst, 1);
                 const double rot_slider = parameter_value(inst, 2);
 
-                const double dx_max = 1.28 * amp_x * scale;
-                const double dy_max = 1.28 * amp_y * scale;
+                const double dx_max = 1.28 * amp_x;
+                const double dy_max = 1.28 * amp_y;
 
                 double theta_max = 1.28 * rot_slider * (M_PI / 1800.0);
                 if (theta_max > M_PI/2.0) theta_max = M_PI/2.0;
@@ -381,37 +375,66 @@ extern "C" {
         double effective_zoom = inst->cached_zoom;
 
         // ---- Edge smoothing (padding) ----
-        bool enable_padding = (inst->params[8] > 0.5);
-        const int padding = enable_padding ? (int)(4.0 * scale + 0.5) : 0;
-
-        const int pw = w + padding * 2;
-        const int ph = h + padding * 2;
-        uint32_t* source_buf = (uint32_t*)inframe;      // default: use input directly
+        const bool enable_padding = (inst->params[8] > 0.5);
+        int padding = enable_padding ? (int)(4.0 * scale + 0.5) : 0;
+        
+        const uint32_t* source_buf = inframe;
         int source_w = w;
         int source_h = h;
 
         // ---- REUSABLE SCRATCH BUFFER (no per‑frame allocation) ----
         if (padding > 0) {
+            const int padded_w = w + padding * 2;
+            const int padded_h = h + padding * 2;
+            const std::size_t padded_pixel_count =
+                static_cast<std::size_t>(padded_w) *
+                static_cast<std::size_t>(padded_h);
+            
             // Reallocate only if capacity is too small
-            if (inst->scratch_buffer == nullptr || inst->scratch_capacity_w < pw || inst->scratch_capacity_h < ph) {
-                delete[] inst->scratch_buffer;
-                inst->scratch_capacity_w = pw;
-                inst->scratch_capacity_h = ph;
-                inst->scratch_buffer = new uint32_t[pw * ph];
+            if (inst->scratch_buffer == nullptr ||
+                inst->scratch_capacity_w < padded_w ||
+                inst->scratch_capacity_h < padded_h) {
+                uint32_t* replacement =
+                    new (std::nothrow) uint32_t[padded_pixel_count];
+                
+                if (replacement == nullptr) {
+                    // Continue without edge padding if allocation fails.
+                    padding = 0;
+                } else {
+                    delete[] inst->scratch_buffer;
+                    inst->scratch_buffer = replacement;
+                    inst->scratch_capacity_w = padded_w;
+                    inst->scratch_capacity_h = padded_h;
+                }
             }
-            // Fill and copy
-            std::fill(inst->scratch_buffer, inst->scratch_buffer + pw * ph, 0u);
-            for (int y = 0; y < h; ++y) {
-                std::copy(inframe + y * w, inframe + (y + 1) * w,
-                          inst->scratch_buffer + (y + padding) * pw + padding);
+            
+            if (padding > 0) {
+                std::fill(
+                    inst->scratch_buffer,
+                    inst->scratch_buffer + padded_pixel_count,
+                    0u);
+                
+                for (int y = 0; y < h; ++y) {
+                    std::copy(
+                        inframe + y * w,
+                        inframe + (y + 1) * w,
+                        inst->scratch_buffer + (y + padding) * padded_w + padding);
+                }
+            
+                source_buf = inst->scratch_buffer;
+                source_w = padded_w;
+                source_h = padded_h;
             }
-            source_buf = inst->scratch_buffer;
-            source_w = pw;
-            source_h = ph;
         }
 
-        // Calculate content bounds (cached until params change)
-        calculate_content_bounds(inst, source_buf, source_w, source_h);
+        // The valid content is the input frame rectangle. Padding, when
+        // enabled, surrounds it with transparent pixels.
+        // Recalculate these coordinates every frame because dimensions and
+        // padding describe the current input, not its pixel contents.
+        inst->content_min_x = padding;
+        inst->content_min_y = padding;
+        inst->content_max_x = padding + w - 1;
+        inst->content_max_y = padding + h - 1;
 
         // ---- Speed modulation ----
         const double speed_factor = parameter_value(inst, 4) / 25.0;
@@ -427,8 +450,8 @@ extern "C" {
         double final_t = base_t + integral_term;
 
         // ---- Shake & rotation ----
-        const double shake_x = organic_noise(final_t) * parameter_value(inst, 0) * scale;
-        const double shake_y = organic_noise(final_t * 1.13) * parameter_value(inst, 1) * scale;
+        const double shake_x = organic_noise(final_t) * parameter_value(inst, 0);
+        const double shake_y = organic_noise(final_t * 1.13) * parameter_value(inst, 1);
         const double max_angle = parameter_value(inst, 2) * (M_PI / 1800.0);
         const double theta = organic_noise(final_t * 0.72) * max_angle;
         const double cos_t = cos(-theta);

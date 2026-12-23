@@ -4,34 +4,43 @@
     <description>Organic irregular camera shake with noise on movement, rotation, blur, zoom and occasional speed slowdown.</description>
     <author>Modified by acc4commissions and Grok 4.3</author>
 
-    <parameter type="animated" name="amplitude_x" max="1000" min="0" default="8">
+    <parameter type="animated" name="amplitude_x" min="0" max="1000" default="0.008" factor="1000">
         <name>X Amplitude (px)</name>
     </parameter>
-    <parameter type="animated" name="amplitude_y" max="1000" min="0" default="8">
+
+    <parameter type="animated" name="amplitude_y" min="0" max="1000" default="0.008" factor="1000">
         <name>Y Amplitude (px)</name>
     </parameter>
-    <parameter type="animated" name="rotation" max="3600" min="0" default="2">
+
+    <parameter type="animated" name="rotation" min="0" max="3600" default="0.000555555556" factor="3600">
         <name>Max Rotation (x0.1°)</name>
     </parameter>
-    <parameter type="animated" name="blur" max="100" min="0" default="0">
+
+    <parameter type="animated" name="blur" min="0" max="100" default="0" factor="100">
         <name>Blur (animated)</name>
     </parameter>
-    <parameter type="animated" name="speed" max="1000" min="0" default="55">
+
+    <parameter type="animated" name="speed" min="0" max="1000" default="0.055" factor="1000">
         <name>Speed</name>
     </parameter>
-    <parameter type="animated" name="speed_noise" max="100" min="0" default="0">
+
+    <parameter type="animated" name="speed_noise" min="0" max="100" default="0" factor="100">
         <name>Speed Slowdowns (%)</name>
     </parameter>
-    <parameter type="animated" name="zoom" max="400" min="50" default="100">
+
+    <parameter type="animated" name="zoom" min="50" max="400" default="0.25" factor="400">
         <name>Zoom (%)</name>
     </parameter>
+
     <parameter type="bool" name="auto_zoom" default="0">
         <name>Auto Zoom (for full clips)</name>
     </parameter>
+
     <parameter type="bool" name="edge_smoothing" default="0">
         <name>Edge Smoothing</name>
     </parameter>
-    <parameter type="animated" name="seed" max="1000" min="-1000" default="0">
-        <name>Seed / Phase</name>
+
+    <parameter type="animated" name="seed" min="0" max="2000" default="0.5" factor="2000">
+        <name>Seed / Phase (1000 = neutral)</name>
     </parameter>
 </effect>
