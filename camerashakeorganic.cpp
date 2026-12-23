@@ -210,7 +210,7 @@ extern "C" {
         const double clamped_x = std::clamp(
             fx, static_cast<double>(min_x), static_cast<double>(max_x));
         const double clamped_y = std::clamp(
-            fx, static_cast<double>(min_y), static_cast<double>(max_y));
+            fy, static_cast<double>(min_y), static_cast<double>(max_y));
         
         const int x0 = static_cast<int>(std::floor(clamped_x));
         const int y0 = static_cast<int>(std::floor(clamped_y));
